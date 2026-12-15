@@ -2,7 +2,7 @@
 //!
 //! This is a CPU-side proof of concept for adaptive point-cloud rendering:
 //! internal octree nodes are rendered as representative surfels, while leaves
-//! choose one of several prebuilt point-count levels from their projected
+//! draw a prefix of one progressively ordered mesh based on their projected
 //! screen coverage.
 
 use std::cell::RefCell;
@@ -13,11 +13,12 @@ use crate::{
     Pass, WCx,
     drawable::Drawable,
     mesh::{Color, Mesh, MeshStreamId, Normal, Position},
-    provided::pipelines::{ColoredSplatPipeline, FlatPipeline, LitMaterial},
+    provided::pipelines::{ColoredSplatPipeline, FlatPipeline, LitMaterial, SplatPipeline},
 };
 
 mod config;
 mod point;
+mod split;
 
 pub use config::*;
 pub use point::*;
@@ -29,11 +30,10 @@ pub struct PcLod {
     root: Option<usize>,
     total_points: usize,
     leaf_meshes: Vec<Mesh>,
-    leaf_lods: Vec<Vec<Mesh>>,
     node_lods: Vec<Vec<Mesh>>,
     proxy_mesh: RefCell<Mesh>,
     bounds_mesh: RefCell<Mesh>,
-    pipeline: ColoredSplatPipeline,
+    uniform: Option<(Color, LitMaterial)>,
     bounds_pipeline: FlatPipeline,
     material: LitMaterial,
     last_stats: RefCell<PcLodStats>,
@@ -42,12 +42,33 @@ pub struct PcLod {
 
 impl PcLod {
     pub fn from_points(points: Vec<PcLodPoint>, config: PcLodConfig) -> Self {
+        Self::build(points, None, config)
+    }
+
+    /// Build a cloud with a single RGBA color multiplied by the material tints.
+    /// The unit field in PcLodPoint<()> takes no space during construction.
+    pub fn from_uniform_points(
+        points: Vec<PcLodPoint<()>>,
+        color: Color,
+        config: PcLodConfig,
+    ) -> Self {
+        Self::build(points, Some(color), config)
+    }
+
+    pub fn uniform_color(&self) -> Option<Color> {
+        self.uniform.as_ref().map(|(color, _)| *color)
+    }
+
+    fn build<C: PointColor>(
+        points: Vec<PcLodPoint<C>>,
+        uniform: Option<Color>,
+        config: PcLodConfig,
+    ) -> Self {
         let total_points = points.len();
         let mut builder = PcLodBuilder {
             config: config.clone(),
             nodes: Vec::new(),
             leaf_meshes: Vec::new(),
-            leaf_lods: Vec::new(),
             node_lods: Vec::new(),
         };
         let root = if points.is_empty() {
@@ -62,11 +83,10 @@ impl PcLod {
             root,
             total_points,
             leaf_meshes: builder.leaf_meshes,
-            leaf_lods: builder.leaf_lods,
             node_lods: builder.node_lods,
-            proxy_mesh: RefCell::new(dynamic_proxy_mesh()),
+            proxy_mesh: RefCell::new(dynamic_proxy_mesh(uniform.is_none())),
             bounds_mesh: RefCell::new(dynamic_bounds_mesh()),
-            pipeline: ColoredSplatPipeline::new(),
+            uniform: uniform.map(|color| (color, LitMaterial::default())),
             bounds_pipeline: FlatPipeline::depthless_line_list(),
             material: LitMaterial::leios_blue().with_front_color([1.0, 1.0, 1.0, 1.0]),
             last_stats: RefCell::new(PcLodStats::default()),
@@ -162,7 +182,7 @@ impl PcLod {
         if let Some(leaf_mesh) = node.leaf_mesh {
             leaves.push(SelectedLeafMesh {
                 leaf: leaf_mesh,
-                lod: None,
+                point_count: node.point_count,
             });
             return;
         }
@@ -210,9 +230,13 @@ impl PcLod {
         }
 
         if let Some(leaf_mesh) = node.leaf_mesh {
+            let point_count = self.leaf_draw_count(node.point_count, screen_rect);
+            if point_count < node.point_count {
+                selection.stats.selected_leaf_lod_chunks += 1;
+            }
             selection.leaf_meshes.push(SelectedLeafMesh {
                 leaf: leaf_mesh,
-                lod: self.leaf_lod_for(leaf_mesh, screen_rect),
+                point_count,
             });
             selection.bounds.push((node.bounds, PcLodBoundsKind::Leaf));
             return;
@@ -242,27 +266,12 @@ impl PcLod {
         })
     }
 
-    fn leaf_lod_for(&self, leaf: usize, screen_rect: ScreenRect) -> Option<usize> {
-        let full_count = self
-            .leaf_meshes
-            .get(leaf)
-            .and_then(|mesh| mesh.vertex_count())
-            .unwrap_or_default();
-        if full_count == 0 {
-            return None;
-        }
-
-        let projected_area = screen_rect.area();
-        let desired_points = (projected_area * self.config.points_per_pixel)
-            .ceil()
-            .clamp(1.0, full_count as f32) as usize;
-
-        self.leaf_lods.get(leaf).and_then(|lods| {
-            lods.iter().enumerate().find_map(|(index, mesh)| {
-                let count = mesh.vertex_count().unwrap_or_default();
-                (count >= desired_points && count < full_count).then_some(index)
-            })
-        })
+    fn leaf_draw_count(&self, full_count: usize, screen_rect: ScreenRect) -> usize {
+        let desired = (screen_rect.area() * self.config.points_per_pixel).ceil() as usize;
+        LEAF_LOD_TARGETS
+            .into_iter()
+            .find(|&target| target >= desired && target < full_count)
+            .unwrap_or(full_count)
     }
 }
 
@@ -272,46 +281,41 @@ impl Drawable for PcLod {
         selection.finish_stats(self);
         *self.last_stats.borrow_mut() = selection.stats;
 
+        // Cache the tinted material between frames, including changes made
+        // through material_mut or the material's interior-mutable setters.
+        let material = if let Some((color, tinted)) = &self.uniform {
+            tinted.update_tinted(&self.material, *color);
+            tinted
+        } else {
+            &self.material
+        };
+        let draw = |cx: &mut WCx, pass: &mut Pass, mesh: &Mesh, limit| {
+            if self.uniform.is_some() {
+                SplatPipeline::new().draw_mesh_with_limit(cx, pass, mesh, material, limit);
+            } else {
+                ColoredSplatPipeline::new().draw_mesh_with_limit(cx, pass, mesh, material, limit);
+            }
+        };
         if !selection.proxies.is_empty() {
-            let mut positions = Vec::with_capacity(selection.proxies.len());
-            let mut normals = Vec::with_capacity(selection.proxies.len());
-            let mut colors = Vec::with_capacity(selection.proxies.len());
-            for proxy in selection.proxies {
-                positions.push(proxy.position);
-                normals.push(proxy.normal);
-                colors.push(proxy.color);
+            let mut mesh = self.proxy_mesh.borrow_mut();
+            mesh.set_positions(selection.proxies.iter().map(|p| p.position).collect());
+            mesh.set_normals(selection.proxies.iter().map(|p| p.normal).collect());
+            if self.uniform.is_none() {
+                mesh.set_colors(selection.proxies.iter().map(|p| p.color).collect());
             }
-            let mut proxy_mesh = self.proxy_mesh.borrow_mut();
-            proxy_mesh.set_positions(positions);
-            proxy_mesh.set_normals(normals);
-            proxy_mesh.set_colors(colors);
-            self.pipeline
-                .draw_mesh_with_material(cx, pass, &proxy_mesh, &self.material);
+            draw(cx, pass, &mesh, u32::MAX);
         }
-
         for selected in selection.node_lods {
-            if let Some(mesh) = self
-                .node_lods
-                .get(selected.node_lods)
-                .and_then(|lods| lods.get(selected.lod))
-            {
-                self.pipeline
-                    .draw_mesh_with_material(cx, pass, mesh, &self.material);
-            }
+            let mesh = &self.node_lods[selected.node_lods][selected.lod];
+            draw(cx, pass, mesh, u32::MAX);
         }
-
-        for leaf_mesh in selection.leaf_meshes {
-            let mesh = match leaf_mesh.lod {
-                Some(lod) => self
-                    .leaf_lods
-                    .get(leaf_mesh.leaf)
-                    .and_then(|lods| lods.get(lod)),
-                None => self.leaf_meshes.get(leaf_mesh.leaf),
-            };
-            if let Some(mesh) = mesh {
-                self.pipeline
-                    .draw_mesh_with_material(cx, pass, mesh, &self.material);
-            }
+        for selected in selection.leaf_meshes {
+            draw(
+                cx,
+                pass,
+                &self.leaf_meshes[selected.leaf],
+                selected.point_count as u32,
+            );
         }
 
         if self.draw_bounds {
@@ -390,7 +394,7 @@ struct SelectedNodeLod {
 #[derive(Debug, Clone, Copy)]
 struct SelectedLeafMesh {
     leaf: usize,
-    lod: Option<usize>,
+    point_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -415,25 +419,10 @@ impl PcLodSelection {
             .filter_map(|mesh| mesh.positions().len())
             .sum();
         self.stats.selected_leaf_chunks = self.leaf_meshes.len();
-        self.stats.selected_leaf_lod_chunks = self
-            .leaf_meshes
-            .iter()
-            .filter(|leaf| leaf.lod.is_some())
-            .count();
         self.stats.selected_full_leaf_chunks =
             self.leaf_meshes.len() - self.stats.selected_leaf_lod_chunks;
-        self.stats.selected_leaf_points = self
-            .leaf_meshes
-            .iter()
-            .filter_map(|leaf| match leaf.lod {
-                Some(lod_index) => lod
-                    .leaf_lods
-                    .get(leaf.leaf)
-                    .and_then(|leaf_lods| leaf_lods.get(lod_index)),
-                None => lod.leaf_meshes.get(leaf.leaf),
-            })
-            .filter_map(|mesh| mesh.positions().len())
-            .sum();
+        self.stats.selected_leaf_points =
+            self.leaf_meshes.iter().map(|leaf| leaf.point_count).sum();
     }
 }
 
@@ -441,16 +430,20 @@ struct PcLodBuilder {
     config: PcLodConfig,
     nodes: Vec<PcLodNode>,
     leaf_meshes: Vec<Mesh>,
-    leaf_lods: Vec<Vec<Mesh>>,
     node_lods: Vec<Vec<Mesh>>,
 }
 
 impl PcLodBuilder {
-    fn build_node(&mut self, points: Vec<PcLodPoint>, depth: u32) -> usize {
+    fn build_node<C: PointColor>(&mut self, points: Vec<PcLodPoint<C>>, depth: u32) -> usize {
         let bounds = Aabb::from_points(&points);
         let representative = representative_point(&points);
         let point_count = points.len();
-        let node_lods = self.node_lods_from_points(&points);
+        let is_leaf = !split::should_split(&self.config, depth, &points, bounds);
+        let node_lods = if is_leaf {
+            None
+        } else {
+            self.node_lods_from_points(&points)
+        };
         let node_id = self.nodes.len();
         self.nodes.push(PcLodNode {
             bounds,
@@ -461,41 +454,33 @@ impl PcLodBuilder {
             leaf_mesh: None,
         });
 
-        if depth >= self.config.max_depth || points.len() <= self.config.leaf_point_count {
+        if is_leaf {
             let leaf_mesh = self.leaf_meshes.len();
-            self.leaf_lods.push(leaf_lods_from_points(&points));
-            self.leaf_meshes.push(mesh_from_points(points));
+            let ordered = progressive_leaf_points(points);
+            self.leaf_meshes.push(mesh_from_points(ordered));
             self.nodes[node_id].leaf_mesh = Some(leaf_mesh);
             return node_id;
         }
 
         let center = bounds.center();
-        let mut children: [Vec<PcLodPoint>; 8] = std::array::from_fn(|_| Vec::new());
+        let mut children: [Vec<PcLodPoint<C>>; 8] = std::array::from_fn(|_| Vec::new());
         for point in points {
             let child = octant(point.position, center);
             children[child].push(point);
         }
 
-        let mut any_child_split = false;
         for (child_index, child_points) in children.into_iter().enumerate() {
             if child_points.is_empty() {
                 continue;
             }
-            any_child_split = true;
             self.nodes[node_id].children[child_index] =
                 Some(self.build_node(child_points, depth + 1));
-        }
-
-        if !any_child_split {
-            self.nodes[node_id].leaf_mesh = Some(self.leaf_meshes.len());
-            self.leaf_lods.push(Vec::new());
-            self.leaf_meshes.push(Mesh::new(Vec::new()));
         }
 
         node_id
     }
 
-    fn node_lods_from_points(&mut self, points: &[PcLodPoint]) -> Option<usize> {
+    fn node_lods_from_points<C: PointColor>(&mut self, points: &[PcLodPoint<C>]) -> Option<usize> {
         let min_source_points = self.config.leaf_point_count.saturating_mul(4).max(1);
         if points.len() < min_source_points || self.config.node_lod_point_count == 0 {
             return None;
@@ -620,7 +605,7 @@ struct Aabb {
 }
 
 impl Aabb {
-    fn from_points(points: &[PcLodPoint]) -> Self {
+    fn from_points<C: PointColor>(points: &[PcLodPoint<C>]) -> Self {
         let mut min = Point3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut max = Point3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for point in points {
@@ -654,7 +639,7 @@ impl Aabb {
     }
 }
 
-fn representative_point(points: &[PcLodPoint]) -> PcLodPoint {
+fn representative_point<C: PointColor>(points: &[PcLodPoint<C>]) -> PcLodPoint {
     let mut position = Vector3::new(0.0, 0.0, 0.0);
     let mut normal = Vector3::new(0.0, 0.0, 0.0);
     let mut color = [0.0; 4];
@@ -663,8 +648,10 @@ fn representative_point(points: &[PcLodPoint]) -> PcLodPoint {
     for point in points {
         position += Vector3::new(point.position[0], point.position[1], point.position[2]);
         normal += Vector3::new(point.normal[0], point.normal[1], point.normal[2]);
-        for (dst, src) in color.iter_mut().zip(point.color) {
-            *dst += src;
+        if let Some(rgba) = point.color.rgba() {
+            for (dst, src) in color.iter_mut().zip(rgba) {
+                *dst += src;
+            }
         }
     }
 
@@ -685,27 +672,77 @@ fn representative_point(points: &[PcLodPoint]) -> PcLodPoint {
     }
 }
 
-fn mesh_from_points(points: Vec<PcLodPoint>) -> Mesh {
+// The two construction formats share partitioning and sampling. The compiler
+// can eliminate color work for the zero-sized uniform case.
+trait PointColor: Copy {
+    fn rgba(self) -> Option<Color>;
+}
+impl PointColor for Color {
+    fn rgba(self) -> Option<Color> {
+        Some(self)
+    }
+}
+impl PointColor for () {
+    fn rgba(self) -> Option<Color> {
+        None
+    }
+}
+
+fn mesh_from_points<C: PointColor>(points: Vec<PcLodPoint<C>>) -> Mesh {
     let mut positions = Vec::with_capacity(points.len());
     let mut normals = Vec::with_capacity(points.len());
-    let mut colors = Vec::with_capacity(points.len());
+    let mut colors = points
+        .first()
+        .and_then(|p| p.color.rgba())
+        .map(|_| Vec::with_capacity(points.len()));
     for point in points {
         positions.push(point.position);
         normals.push(point.normal);
-        colors.push(point.color);
+        if let (Some(colors), Some(color)) = (&mut colors, point.color.rgba()) {
+            colors.push(color);
+        }
     }
 
-    Mesh::new(positions)
-        .with_normals(normals)
-        .with_colors(colors)
+    let mesh = Mesh::new(positions).with_normals(normals);
+    match colors {
+        Some(colors) => mesh.with_colors(colors),
+        None => mesh,
+    }
 }
 
-fn leaf_lods_from_points(points: &[PcLodPoint]) -> Vec<Mesh> {
-    point_lods_from_targets(points, &LEAF_LOD_TARGETS, points.len().saturating_sub(1))
+// Each target is a multiple of the previous one, so evenly spaced samples
+// are nested. Append only new indices, then the remaining full-resolution
+// points. The temporary mask is local to this leaf.
+fn progressive_leaf_points<C: PointColor>(points: Vec<PcLodPoint<C>>) -> Vec<PcLodPoint<C>> {
+    let count = points.len();
+    if count <= LEAF_LOD_TARGETS[0] {
+        return points;
+    }
+
+    let mut ordered = Vec::with_capacity(count);
+    let mut used = vec![false; count];
+    for target in LEAF_LOD_TARGETS {
+        if target >= count {
+            break;
+        }
+        for index in sample_indices(count, target) {
+            if !used[index] {
+                ordered.push(points[index]);
+                used[index] = true;
+            }
+        }
+        debug_assert_eq!(ordered.len(), target);
+    }
+    for (point, sampled) in points.into_iter().zip(used) {
+        if !sampled {
+            ordered.push(point);
+        }
+    }
+    ordered
 }
 
-fn point_lods_from_targets(
-    points: &[PcLodPoint],
+fn point_lods_from_targets<C: PointColor>(
+    points: &[PcLodPoint<C>],
     targets: &[usize],
     max_target: usize,
 ) -> Vec<Mesh> {
@@ -729,23 +766,36 @@ fn point_lods_from_targets(
     lods
 }
 
-fn sample_points(points: &[PcLodPoint], target_count: usize) -> Vec<PcLodPoint> {
+fn sample_points<C: PointColor>(
+    points: &[PcLodPoint<C>],
+    target_count: usize,
+) -> Vec<PcLodPoint<C>> {
     if target_count >= points.len() {
         return points.to_vec();
     }
 
-    let mut sampled = Vec::with_capacity(target_count);
-    for index in 0..target_count {
-        sampled.push(points[index * points.len() / target_count]);
-    }
-    sampled
+    sample_indices(points.len(), target_count)
+        .map(|index| points[index])
+        .collect()
 }
 
-fn dynamic_proxy_mesh() -> Mesh {
+fn sample_indices(count: usize, target: usize) -> impl Iterator<Item = usize> {
+    // The product can exceed usize on 32-bit targets.
+    (0..target).map(move |i| (i as u64 * count as u64 / target as u64) as usize)
+}
+
+fn dynamic_proxy_mesh(colored: bool) -> Mesh {
     let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-    Mesh::new_with_usage(usage, Vec::new())
-        .with_stream_usage(MeshStreamId::NORMAL, usage, Vec::<Normal>::new())
-        .with_stream_usage(MeshStreamId::COLOR, usage, Vec::<Color>::new())
+    let mesh = Mesh::new_with_usage(usage, Vec::new()).with_stream_usage(
+        MeshStreamId::NORMAL,
+        usage,
+        Vec::<Normal>::new(),
+    );
+    if colored {
+        mesh.with_stream_usage(MeshStreamId::COLOR, usage, Vec::<Color>::new())
+    } else {
+        mesh
+    }
 }
 
 fn dynamic_bounds_mesh() -> Mesh {
@@ -810,4 +860,140 @@ fn octant(position: Position, center: Point3<f32>) -> usize {
         index |= 4;
     }
     index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn points(count: usize) -> Vec<PcLodPoint> {
+        (0..count)
+            .map(|i| PcLodPoint {
+                position: [i as f32, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                color: [1.0; 4],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn uniform_cloud_omits_color_streams_at_every_level() {
+        assert_eq!(std::mem::size_of::<PcLodPoint<()>>(), 24);
+        let config = PcLodConfig {
+            leaf_point_count: 1024,
+            ..Default::default()
+        };
+        let source = points(8192);
+        let compact = source
+            .iter()
+            .map(|p| PcLodPoint {
+                position: p.position,
+                normal: p.normal,
+                color: (),
+            })
+            .collect();
+        let uniform = PcLod::from_uniform_points(compact, [0.5; 4], config.clone());
+        let colored = PcLod::from_points(source, config);
+        assert_eq!(uniform.node_count(), colored.node_count());
+        for (lod, has_colors) in [(&uniform, false), (&colored, true)] {
+            assert!(!lod.node_lods.is_empty());
+            let proxies = lod.proxy_mesh.borrow();
+            for mesh in lod
+                .leaf_meshes
+                .iter()
+                .chain(lod.node_lods.iter().flatten())
+                .chain([&*proxies])
+            {
+                assert_eq!(
+                    mesh.stream::<Color>(MeshStreamId::COLOR).is_some(),
+                    has_colors
+                );
+            }
+        }
+        let (color, tinted) = uniform.uniform.as_ref().unwrap();
+        tinted.update_tinted(uniform.material(), *color);
+        assert_eq!(tinted.get_front_color(), [0.5; 4]);
+        uniform.material().set_back_color([1., 0.5, 0., 0.25]);
+        tinted.update_tinted(uniform.material(), *color);
+        assert_eq!(tinted.get_back_color(), [0.5, 0.25, 0., 0.125]);
+    }
+
+    #[test]
+    fn distant_point_gets_its_own_leaf_without_losing_points() {
+        let mut source = points(4097);
+        source[4096].position[0] = 100_000.0;
+        let lod = PcLod::from_points(source, PcLodConfig::default());
+        let root = &lod.nodes[lod.root.unwrap()];
+        assert_eq!(lod.leaf_count(), 2);
+        let cluster = &lod.nodes[root.children[6].unwrap()];
+        let isolated = &lod.nodes[root.children[7].unwrap()];
+        assert_eq!(cluster.bounds.max.x, 4095.0);
+        assert_eq!(isolated.bounds.min.x, 100_000.0);
+        assert_eq!(
+            lod.leaf_meshes[cluster.leaf_mesh.unwrap()].vertex_count(),
+            Some(4096)
+        );
+        assert_eq!(
+            lod.leaf_meshes[isolated.leaf_mesh.unwrap()].vertex_count(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn distribution_check_ignores_flat_surface_noise_and_respects_limits() {
+        let config = PcLodConfig::default();
+        let split = |points: &[PcLodPoint], depth| {
+            split::should_split(&config, depth, points, Aabb::from_points(points))
+        };
+        let mut source = points(4096);
+        for (i, point) in source.iter_mut().enumerate() {
+            point.position = [(i % 64) as f32, (i / 64) as f32, 0.0];
+        }
+        assert!(!split(&source, 0));
+        source[0].position[2] = 0.1;
+        assert!(!split(&source, 0));
+        source[0].position[1] = -1000.0;
+        assert!(split(&source, 0));
+        assert!(!split(&source[..2048], 0));
+        assert!(!split(&source, config.max_depth));
+    }
+
+    #[test]
+    fn leaf_prefixes_preserve_samples_and_full_resolution() {
+        let source = points(131_079);
+        let ordered = progressive_leaf_points(source.clone());
+        assert_eq!(ordered.len(), source.len());
+        let positions = |points: &[PcLodPoint]| {
+            points
+                .iter()
+                .map(|p| p.position[0] as usize)
+                .collect::<Vec<_>>()
+        };
+        for target in LEAF_LOD_TARGETS {
+            let mut prefix = positions(&ordered[..target]);
+            prefix.sort_unstable();
+            assert_eq!(prefix, positions(&sample_points(&source, target)));
+        }
+        let mut full = positions(&ordered);
+        full.sort_unstable();
+        assert_eq!(full, positions(&source));
+    }
+
+    #[test]
+    fn depth_limited_leaf_uses_full_mesh_above_last_coarse_level() {
+        let lod = PcLod::from_points(
+            points(3000),
+            PcLodConfig {
+                max_depth: 0,
+                leaf_point_count: 512,
+                ..Default::default()
+            },
+        );
+        assert!(lod.node_lods.is_empty());
+        assert_eq!(lod.leaf_meshes[0].vertex_count(), Some(3000));
+        let draw_count = |pixels| lod.leaf_draw_count(3000, ScreenRect::full([pixels, 1.0]));
+        assert_eq!(draw_count(512.0), 512);
+        assert_eq!(draw_count(512.1), 2048);
+        assert_eq!(draw_count(2049.0), 3000);
+    }
 }

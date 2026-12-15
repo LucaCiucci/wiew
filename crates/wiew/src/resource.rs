@@ -19,7 +19,7 @@ use std::{
     any::Any,
     collections::HashMap,
     fmt::Display,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use crate::id::new_id_value;
@@ -62,7 +62,7 @@ impl ResourceManager {
             id,
             version,
             source,
-        } = res.snapshot();
+        } = res.snapshot(self);
 
         let old_value = {
             let mut inner = self.inner.lock().unwrap();
@@ -74,9 +74,14 @@ impl ResourceManager {
                 }
             }
 
-            data.take_value::<V>()
+            data.curr_value.take()
         };
 
+        // Cached values can own other resources. Drop them outside the manager
+        // lock so their cleanup can safely re-enter this manager.
+        let old_value = old_value
+            .and_then(|value| value.downcast::<V>().ok())
+            .and_then(|value| Arc::try_unwrap(value).ok());
         let new_value = Arc::new(instantiate(&source, old_value));
 
         let mut inner = self.inner.lock().unwrap();
@@ -88,8 +93,10 @@ impl ResourceManager {
             }
         }
 
-        data.curr_value = Some(new_value.clone());
+        let replaced = data.curr_value.replace(new_value.clone());
         data.curr_version = version;
+        drop(inner);
+        drop(replaced);
 
         H(new_value)
     }
@@ -136,24 +143,6 @@ impl ResData {
             .as_ref()
             .and_then(|value| value.clone().downcast::<V>().ok())
     }
-
-    fn take_value<V>(&mut self) -> Option<V>
-    where
-        V: Send + Sync + 'static,
-    {
-        if self
-            .curr_value
-            .as_ref()
-            .is_some_and(|value| Arc::strong_count(value) != 1)
-        {
-            return None;
-        }
-
-        self.curr_value
-            .take()
-            .and_then(|value| value.downcast::<V>().ok())
-            .and_then(|value| Arc::try_unwrap(value).ok())
-    }
 }
 
 pub struct Res<S: Send + Sync + 'static> {
@@ -186,8 +175,16 @@ impl<S: Send + Sync + 'static> Res<S> {
         }
     }
 
-    fn snapshot(&self) -> ResSnapshot<S> {
-        let inner = self.inner.lock().unwrap();
+    fn snapshot(&self, manager: &ResourceManager) -> ResSnapshot<S> {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner
+            .managers
+            .iter()
+            .any(|m| m.as_ptr() == Arc::as_ptr(&manager.inner))
+        {
+            inner.managers.retain(|m| m.strong_count() != 0);
+            inner.managers.push(Arc::downgrade(&manager.inner));
+        }
         ResSnapshot {
             id: inner.id,
             version: inner.version,
@@ -211,14 +208,27 @@ struct ResSnapshot<S> {
 }
 
 struct ResInner<S> {
+    // All clones share this registration, even when the source is updated.
+    managers: Vec<Weak<Mutex<ResourceManagerInner>>>,
     id: ResId,
     version: u64,
     source: Arc<S>,
 }
 
+impl<S> Drop for ResInner<S> {
+    fn drop(&mut self) {
+        for manager in self.managers.iter().filter_map(Weak::upgrade) {
+            // Release the lock before dropping the cached value.
+            let removed = manager.lock().unwrap().resources.remove(&self.id);
+            drop(removed);
+        }
+    }
+}
+
 impl<S> ResInner<S> {
     fn new(source: Arc<S>) -> Self {
         ResInner {
+            managers: Vec::new(),
             id: ResId::new(),
             version: 0,
             source,
@@ -337,5 +347,37 @@ mod tests {
         });
 
         assert_eq!(&*value, "outer-42");
+    }
+
+    #[test]
+    fn last_source_drop_evicts_from_all_managers_and_preserves_live_handles() {
+        let first = ResourceManager::new();
+        let second = ResourceManager::new();
+        let source = NumberResource::new(42);
+        let clone = source.clone();
+        let handle = first.get_or_instantiate_with(&source, |n, _| *n);
+        let other = second.get_or_instantiate_with(&source, |n, _| *n);
+        let weak = Arc::downgrade(&other.0);
+        drop(other);
+        drop(source);
+        assert!(weak.upgrade().is_some());
+
+        drop(clone);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(*handle, 42);
+        assert!(first.inner.lock().unwrap().resources.is_empty());
+        assert!(second.inner.lock().unwrap().resources.is_empty());
+    }
+
+    #[test]
+    fn eviction_can_drop_another_resource_in_the_same_manager() {
+        let manager = ResourceManager::new();
+        let outer = NumberResource::new(1);
+        let inner = NumberResource::new(2);
+        manager.get_or_instantiate_with(&inner, |n, _| *n);
+        manager.get_or_instantiate_with(&outer, |_, _| inner);
+
+        drop(outer);
+        assert!(manager.inner.lock().unwrap().resources.is_empty());
     }
 }

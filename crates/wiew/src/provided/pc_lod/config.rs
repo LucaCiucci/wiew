@@ -12,12 +12,10 @@ pub struct PcLodConfig {
     /// the leaf point count is reached first.
     pub max_depth: u32,
 
-    /// Stop splitting once a node contains at most this many points.
+    /// Target maximum number of points per leaf.
     ///
-    /// This is a soft limit on the number of points in a leaf node. The actual
-    /// number of points may be lower if the point cloud, or if the max depth is
-    /// reached first, it may be higher if the point cloud is not evenly
-    /// distributed.
+    /// The builder can split smaller groups when a few distant points stretch
+    /// their bounding box. At `max_depth`, even larger groups become leaves.
     pub leaf_point_count: usize,
 
     /// Render a node representative when its projected diameter is below this

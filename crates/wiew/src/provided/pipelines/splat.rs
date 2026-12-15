@@ -60,6 +60,18 @@ impl SplatPipeline {
         mesh: &Mesh,
         material: &LitMaterial,
     ) {
+        self.draw_mesh_with_limit(cx, pass, mesh, material, u32::MAX);
+    }
+
+    /// Draw at most the first `max_points` instances from the same bound streams.
+    pub(crate) fn draw_mesh_with_limit(
+        &self,
+        cx: &mut WCx,
+        pass: &mut Pass,
+        mesh: &Mesh,
+        material: &LitMaterial,
+        max_points: u32,
+    ) {
         let camera = pass
             .camera
             .as_ref()
@@ -78,7 +90,7 @@ impl SplatPipeline {
         pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(0, buffers.positions.slice(..));
         pass.set_vertex_buffer(1, buffers.normals.slice(..));
-        pass.draw(0..6, 0..buffers.vertex_count);
+        pass.draw(0..6, 0..buffers.vertex_count.min(max_points));
     }
 }
 
@@ -150,6 +162,18 @@ impl ColoredSplatPipeline {
         mesh: &Mesh,
         material: &LitMaterial,
     ) {
+        self.draw_mesh_with_limit(cx, pass, mesh, material, u32::MAX);
+    }
+
+    /// Draw at most the first `max_points` instances from the same bound streams.
+    pub(crate) fn draw_mesh_with_limit(
+        &self,
+        cx: &mut WCx,
+        pass: &mut Pass,
+        mesh: &Mesh,
+        material: &LitMaterial,
+        max_points: u32,
+    ) {
         let camera = pass
             .camera
             .as_ref()
@@ -170,7 +194,7 @@ impl ColoredSplatPipeline {
         pass.set_vertex_buffer(0, buffers.positions.slice(..));
         pass.set_vertex_buffer(1, buffers.normals.slice(..));
         pass.set_vertex_buffer(2, buffers.colors.slice(..));
-        pass.draw(0..6, 0..buffers.vertex_count);
+        pass.draw(0..6, 0..buffers.vertex_count.min(max_points));
     }
 }
 

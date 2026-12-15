@@ -49,6 +49,18 @@ impl LitMaterial {
         }
     }
 
+    /// Match the colored splat shader's RGBA multiplication on both faces.
+    pub(crate) fn update_tinted(&self, source: &Self, color: [f32; 4]) {
+        let mut uniform = *source.uniform.source();
+        for (i, factor) in color.into_iter().enumerate() {
+            uniform.front_color[i] *= factor;
+            uniform.back_color[i] *= factor;
+        }
+        if *self.uniform.source() != uniform {
+            self.uniform.update(uniform);
+        }
+    }
+
     pub fn leios_blue() -> Self {
         Self::default()
             .with_front_color([0.30, 0.57, 0.88, 1.0])
