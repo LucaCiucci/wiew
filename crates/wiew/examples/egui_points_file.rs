@@ -116,6 +116,7 @@ impl eframe::App for App {
                     &mut self.scene.point_colored_material,
                 );
                 ui.separator();
+                self.view.point_cloud_budget_ui(ui);
                 lod_ui(ui, &mut self.scene.ply_lod);
             });
 

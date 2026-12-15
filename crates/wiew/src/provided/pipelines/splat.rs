@@ -78,7 +78,8 @@ impl SplatPipeline {
             .expect("splat mesh draw requires a camera")
             .clone();
         let target = pass.target();
-        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "splat pipeline") else {
+        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "splat pipeline", max_points)
+        else {
             return;
         };
         let material = material.bind(cx);
@@ -180,7 +181,8 @@ impl ColoredSplatPipeline {
             .expect("colored splat mesh draw requires a camera")
             .clone();
         let target = pass.target();
-        let Some(buffers) = bind_position_normal_color_mesh(cx, mesh, "colored splat pipeline")
+        let Some(buffers) =
+            bind_position_normal_color_mesh(cx, mesh, "colored splat pipeline", max_points)
         else {
             return;
         };

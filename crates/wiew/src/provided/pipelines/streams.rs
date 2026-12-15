@@ -60,9 +60,10 @@ pub(crate) fn bind_position_normal_mesh(
     cx: &mut WCx,
     mesh: &Mesh,
     pipeline_name: &str,
+    limit: u32,
 ) -> Option<PositionNormalBuffers> {
-    let positions = mesh.bind_positions(cx);
-    let normals = mesh.bind_stream::<Normal>(cx, MeshStreamId::NORMAL)?;
+    let positions = mesh.positions().get_prefix(cx, limit);
+    let normals = mesh.bind_stream_prefix::<Normal>(cx, MeshStreamId::NORMAL, limit)?;
 
     if positions.len == 0 {
         cx.push_error(anyhow::anyhow!(
@@ -93,10 +94,11 @@ pub(crate) fn bind_position_normal_color_mesh(
     cx: &mut WCx,
     mesh: &Mesh,
     pipeline_name: &str,
+    limit: u32,
 ) -> Option<PositionNormalColorBuffers> {
-    let positions = mesh.bind_positions(cx);
-    let normals = mesh.bind_stream::<Normal>(cx, MeshStreamId::NORMAL)?;
-    let colors = mesh.bind_stream::<Color>(cx, MeshStreamId::COLOR)?;
+    let positions = mesh.positions().get_prefix(cx, limit);
+    let normals = mesh.bind_stream_prefix::<Normal>(cx, MeshStreamId::NORMAL, limit)?;
+    let colors = mesh.bind_stream_prefix::<Color>(cx, MeshStreamId::COLOR, limit)?;
 
     if positions.len == 0 {
         cx.push_error(anyhow::anyhow!(

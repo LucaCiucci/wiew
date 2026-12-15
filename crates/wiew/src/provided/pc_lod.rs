@@ -219,10 +219,7 @@ impl PcLod {
         if node.leaf_mesh.is_none()
             && let Some(lod) = self.node_lod_for(node, screen_rect)
         {
-            selection.node_lods.push(SelectedNodeLod {
-                node_lods: lod.node_lods,
-                lod: lod.lod,
-            });
+            selection.node_lods.push(lod);
             selection
                 .bounds
                 .push((node.bounds, PcLodBoundsKind::NodeLod));
@@ -231,9 +228,6 @@ impl PcLod {
 
         if let Some(leaf_mesh) = node.leaf_mesh {
             let point_count = self.leaf_draw_count(node.point_count, screen_rect);
-            if point_count < node.point_count {
-                selection.stats.selected_leaf_lod_chunks += 1;
-            }
             selection.leaf_meshes.push(SelectedLeafMesh {
                 leaf: leaf_mesh,
                 point_count,
@@ -262,6 +256,7 @@ impl PcLod {
                 .then_some(SelectedNodeLod {
                     node_lods,
                     lod: index,
+                    representative: node.representative,
                 })
         })
     }
@@ -278,6 +273,11 @@ impl PcLod {
 impl Drawable for PcLod {
     fn draw(&self, cx: &mut WCx, pass: &mut Pass) {
         let mut selection = self.select(pass);
+        let stride = if self.uniform.is_some() { 24 } else { 40 };
+        let allowance = (cx.point_allowance(pass) / stride).min(usize::MAX as u64) as usize;
+        if selection.fit(self, allowance) {
+            cx.point_cache.limited();
+        }
         selection.finish_stats(self);
         *self.last_stats.borrow_mut() = selection.stats;
 
@@ -289,7 +289,9 @@ impl Drawable for PcLod {
         } else {
             &self.material
         };
-        let draw = |cx: &mut WCx, pass: &mut Pass, mesh: &Mesh, limit| {
+        let draw = |cx: &mut WCx, pass: &mut Pass, mesh: &Mesh, limit: u32| {
+            let limit = limit.min(mesh.vertex_count().unwrap() as u32);
+            cx.reserve_points(mesh, limit);
             if self.uniform.is_some() {
                 SplatPipeline::new().draw_mesh_with_limit(cx, pass, mesh, material, limit);
             } else {
@@ -389,6 +391,7 @@ struct PcLodSelection {
 struct SelectedNodeLod {
     node_lods: usize,
     lod: usize,
+    representative: PcLodPoint,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -405,7 +408,80 @@ enum PcLodBoundsKind {
 }
 
 impl PcLodSelection {
+    // Give small regions their requested detail first. Cap larger regions
+    // equally so that traversal order cannot leave a hole in the cloud.
+    fn fit(&mut self, lod: &PcLod, allowance: usize) -> bool {
+        let node_count =
+            |n: &SelectedNodeLod| lod.node_lods[n.node_lods][n.lod].vertex_count().unwrap();
+        let requested = self.proxies.len()
+            + self.node_lods.iter().map(node_count).sum::<usize>()
+            + self
+                .leaf_meshes
+                .iter()
+                .map(|leaf| leaf.point_count)
+                .sum::<usize>();
+        if requested <= allowance {
+            return false;
+        }
+        let regions = self.node_lods.len() + self.leaf_meshes.len();
+        if allowance < self.proxies.len() + regions {
+            // Even one point per selected region would exceed this share.
+            self.proxies.clear();
+            self.node_lods.clear();
+            self.leaf_meshes.clear();
+            self.bounds.clear();
+            if allowance > 0
+                && let Some(root) = lod.root
+            {
+                self.proxies.push(lod.nodes[root].representative);
+                self.bounds
+                    .push((lod.nodes[root].bounds, PcLodBoundsKind::Proxy));
+            }
+            return true;
+        }
+
+        let mut counts: Vec<_> = self
+            .node_lods
+            .iter()
+            .map(node_count)
+            .chain(self.leaf_meshes.iter().map(|leaf| leaf.point_count))
+            .collect();
+        counts.sort_unstable();
+        let mut left = allowance - self.proxies.len();
+        let mut cap = 1;
+        for (i, count) in counts.into_iter().enumerate() {
+            cap = left / (regions - i);
+            if count > cap {
+                break;
+            }
+            left -= count;
+        }
+        // Quantize the cap to avoid resizing every large leaf when one
+        // small region enters or leaves the viewport.
+        let step = (cap / 8).max(1).next_power_of_two();
+        cap = cap / step * step;
+        for leaf in &mut self.leaf_meshes {
+            leaf.point_count = leaf.point_count.min(cap);
+        }
+        self.node_lods.retain_mut(|node| {
+            while node_count(node) > cap {
+                if node.lod == 0 {
+                    self.proxies.push(node.representative);
+                    return false;
+                }
+                node.lod -= 1;
+            }
+            true
+        });
+        true
+    }
+
     fn finish_stats(&mut self, lod: &PcLod) {
+        self.stats.selected_leaf_lod_chunks = self
+            .leaf_meshes
+            .iter()
+            .filter(|leaf| leaf.point_count < lod.leaf_meshes[leaf.leaf].vertex_count().unwrap())
+            .count();
         self.stats.selected_proxy_points = self.proxies.len();
         self.stats.selected_node_lod_chunks = self.node_lods.len();
         self.stats.selected_node_lod_points = self
@@ -874,6 +950,108 @@ mod tests {
                 color: [1.0; 4],
             })
             .collect()
+    }
+
+    #[test]
+    fn small_allowances_keep_coverage_and_never_exceed_budget() {
+        let lod = PcLod::from_points(
+            points(8192),
+            PcLodConfig {
+                leaf_point_count: 1024,
+                ..Default::default()
+            },
+        );
+        for allowance in [0, 1, 7, 8, 1024, 8000, 8192] {
+            let mut selected = PcLodSelection::default();
+            lod.collect_leaves(lod.root.unwrap(), &mut selected.leaf_meshes);
+            assert_eq!(selected.fit(&lod, allowance), allowance < 8192);
+            selected.finish_stats(&lod);
+            assert!(selected.stats.drawn_points() <= allowance);
+            if allowance >= 8 {
+                assert_eq!(selected.leaf_meshes.len(), 8);
+                assert!(selected.leaf_meshes.iter().all(|l| l.point_count > 0));
+            } else {
+                assert_eq!(selected.proxies.len(), allowance.min(1));
+            }
+        }
+        let root = &lod.nodes[lod.root.unwrap()];
+        for allowance in [1, 512, 2048] {
+            let mut selected = PcLodSelection::default();
+            selected.node_lods.push(
+                lod.node_lod_for(root, ScreenRect::full([2048., 1.]))
+                    .unwrap(),
+            );
+            selected.fit(&lod, allowance);
+            selected.finish_stats(&lod);
+            assert_eq!(selected.stats.drawn_points(), allowance);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn gpu_budget_across_clouds_and_passes() {
+        let cx = pollster::block_on(WCx::new_headless()).unwrap();
+        let mut view = crate::view::View3d::new(cx.device, cx.queue, 64, 64, 5.);
+        let colored = PcLod::from_points(points(4096), Default::default());
+        let uniform = PcLod::from_uniform_points(
+            points(4096)
+                .into_iter()
+                .map(|p| PcLodPoint {
+                    position: p.position,
+                    normal: p.normal,
+                    color: (),
+                })
+                .collect(),
+            [1.; 4],
+            Default::default(),
+        );
+        let render = |view: &mut crate::view::View3d, clouds: &[&PcLod]| {
+            view.render_drawables(|cx, pass| {
+                pass.trackball = None;
+                pass.set_point_cloud_count(clouds.len());
+                for cloud in clouds {
+                    pass.draw(cx, *cloud);
+                }
+            });
+            assert!(view.cx.errors.is_empty());
+            let stats = view.cx.point_cache_stats();
+            assert!(stats.resident_bytes <= stats.budget_bytes);
+            stats
+        };
+        view.cx.set_point_cloud_budget(2 * 40 * 512);
+        let first = render(&mut view, &[&uniform, &colored]);
+        assert_eq!(first.limited_clouds, 2);
+        assert_eq!(colored.stats().drawn_points(), 512);
+        assert_eq!(
+            colored.leaf_meshes[0]
+                .positions()
+                .get(&mut view.cx)
+                .buffer
+                .size(),
+            512 * 12
+        );
+        assert_eq!(
+            first.resident_bytes,
+            512 * 40 + uniform.stats().drawn_points() as u64 * 24
+        );
+        assert_eq!(render(&mut view, &[&uniform, &colored]).evictions, 0);
+        view.cx.set_point_cloud_budget(40 * 512);
+        assert_eq!(view.cx.point_cache_stats().resident_bytes, 40 * 512);
+        assert_eq!(render(&mut view, &[&colored]).evictions, 1);
+        assert!(render(&mut view, &[&uniform]).evictions > 1);
+        view.cx.set_point_cloud_budget(1 << 20);
+        render(&mut view, &[&uniform, &colored]);
+        assert_eq!(
+            colored.leaf_meshes[0]
+                .positions()
+                .get(&mut view.cx)
+                .buffer
+                .size(),
+            4096 * 12
+        );
+        drop(colored);
+        drop(uniform);
+        assert_eq!(view.cx.point_cache_stats().resident_bytes, 0);
     }
 
     #[test]

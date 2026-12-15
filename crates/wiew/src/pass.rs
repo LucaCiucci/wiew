@@ -8,6 +8,8 @@ use crate::{
 pub struct Pass<'rp, 'render, 'target> {
     rp: &'rp mut wgpu::RenderPass<'render>,
     target: &'target RenderTargetTextures,
+    pub(crate) id: u64,
+    pub(crate) point_cloud_count: usize,
     pub camera: Option<wgpu::BindGroup>,
     pub trackball: Option<TrackballCamera>,
 }
@@ -20,9 +22,17 @@ impl<'rp, 'render, 'target> Pass<'rp, 'render, 'target> {
         Self {
             rp,
             target,
+            id: crate::id::new_id_value(),
+            point_cloud_count: 1,
             camera: None,
             trackball: None,
         }
+    }
+
+    /// Reserve an equal share of the context's point budget for each visible
+    /// PcLod. Call before drawing clouds to prevent draw-order starvation.
+    pub fn set_point_cloud_count(&mut self, count: usize) {
+        self.point_cloud_count = count.max(1);
     }
 
     pub fn with_camera(mut self, camera: &Camera) -> Self {

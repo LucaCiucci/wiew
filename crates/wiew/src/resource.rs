@@ -38,6 +38,15 @@ impl ResourceManager {
         }
     }
 
+    pub(crate) fn evict(&self, id: ResId) {
+        let removed = self.inner.lock().unwrap().resources.remove(&id);
+        drop(removed);
+    }
+
+    pub(crate) fn contains(&self, id: ResId) -> bool {
+        self.inner.lock().unwrap().resources.contains_key(&id)
+    }
+
     /// Get a resource value from the manager, or instantiate it if it does not
     /// exist yet.
     ///
@@ -154,6 +163,10 @@ impl<S: Send + Sync + 'static> Res<S> {
         Res {
             inner: Arc::new(Mutex::new(ResInner::new(Arc::new(source)))),
         }
+    }
+
+    pub(crate) fn id(&self) -> ResId {
+        self.inner.lock().unwrap().id
     }
 
     pub fn source(&self) -> Arc<S> {

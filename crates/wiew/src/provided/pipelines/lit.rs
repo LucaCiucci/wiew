@@ -320,7 +320,7 @@ impl LitPipeline {
             .expect("lit mesh draw requires a camera")
             .clone();
         let target = pass.target();
-        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "lit pipeline") else {
+        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "lit pipeline", u32::MAX) else {
             return;
         };
         let material = material.bind(cx);

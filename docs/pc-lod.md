@@ -114,11 +114,11 @@ are skipped. Full detail draws the entire leaf.
 full leaf     [ first sample | additional points | remaining points ]
 ```
 
-These *prefixes* let PcLod change the draw count while reusing the same position,
-normal and optional color streams. On first use, the current renderer uploads the
-whole selected leaf's streams to the GPU, even if it draws only a short prefix.
-Internal-node sampled sets are separate meshes and add storage. The full leaf
-meshes and those sampled sets remain available on the CPU as well.
+The CPU keeps these *prefixes* in a single set of position, normal and
+optional color streams. The GPU gets only the selected prefix. For example,
+512 uniform points occupy 12 KiB on the GPU even if the leaf holds 32,768
+points. When the prefix length changes, PcLod replaces the GPU buffers from
+the CPU copy. Internal nodes have separate sampled meshes.
 
 The samples are taken at evenly spaced indices in the input order within each
 region. They are nested so the larger prefix contains the smaller one. This is
@@ -127,6 +127,49 @@ has a strong pattern, a coarse sample can show artifacts or miss small
 features. A representative point is an average and may not coincide with an
 original measurement. PcLod is a visualization technique; retain the source
 data when exact measurements are needed.
+
+## Keeping several scans in GPU memory
+
+Imagine zooming in on one chair leg and then moving around to inspect the
+others. Keeping the buffers for every region you visited would eventually
+fill the graphics card. PcLod shares a cache across all clouds drawn through
+one `WCx`. When a new buffer needs space, PcLod releases the least recently
+used meshes first. Revisiting one of those regions requires a fresh upload.
+
+The cache defaults to 1 GiB. Set the budget in bytes between render passes.
+When several clouds share a pass, tell the renderer how many you will draw
+before drawing the first one. This reserves equal shares so that the last
+cloud still gets a chance to draw. Without a count, each draw can use the
+remaining space in the pass.
+
+```rust
+view.cx.set_point_cloud_budget(512 * 1024 * 1024);
+view.render_drawables(|cx, pass| {
+    pass.set_point_cloud_count(clouds.len());
+    for cloud in &clouds {
+        pass.draw(cx, cloud);
+    }
+});
+```
+
+If a cloud needs more than its share, PcLod keeps small requests and divides
+the remaining space among the larger regions. It shortens leaf prefixes and
+selects coarser internal samples or single representatives. The renderer
+rounds the limit down in steps to avoid resizing many buffers for tiny camera
+movements. If even one point per region would exceed the share, it draws the
+root representative when possible. A zero budget disables point drawing.
+
+The example's **GPU budget** control shows the same statistics as
+`view.cx.point_cache_stats()`. Cached bytes include positions, normals and
+optional colors for leaves, internal samples and representatives. Evictions
+include replacements when prefix lengths change. A high count during motion
+can mean repeated uploads. The cache excludes debug lines, render targets,
+other geometry, driver overhead and buffers still in use by submitted frames.
+Leave room for those allocations when choosing a budget. A large upload
+can temporarily require another copy of the data. On native systems, after
+uploading at least 128 MiB of new or resized streams in a pass, wiew waits
+for submitted GPU work to finish before the next point cloud pass. This can
+cause a pause during a large change of view.
 
 ## Using PcLod
 

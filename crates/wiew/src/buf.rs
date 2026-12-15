@@ -88,7 +88,17 @@ impl<T: BufElement> Buf<T> {
         self.len().map(|len| len == 0)
     }
 
+    pub(crate) fn id(&self) -> crate::resource::ResId {
+        self.res.id()
+    }
+
     pub fn get(&self, cx: &mut WCx) -> H<GpuBuffer> {
+        self.get_prefix(cx, u32::MAX)
+    }
+
+    // Only private PcLod meshes request partial uploads. Their cache evicts
+    // all streams together before changing the resident prefix length.
+    pub(crate) fn get_prefix(&self, cx: &mut WCx, limit: u32) -> H<GpuBuffer> {
         let descriptor = self.res.source();
 
         cx.resources
@@ -103,6 +113,7 @@ impl<T: BufElement> Buf<T> {
                     }
                 };
 
+                let data = &data[..data.len().min(limit as usize)];
                 let byte_size = std::mem::size_of_val(data) as u64;
 
                 if let Some(old) = old_value {

@@ -23,6 +23,7 @@ pub struct WCx {
     pub queue: wgpu::Queue,
     pub(crate) storage: Storage,
     pub(crate) resources: ResourceManager,
+    pub(crate) point_cache: crate::point_cache::PointCache,
     pub errors: Vec<anyhow::Error>,
 }
 
@@ -33,6 +34,7 @@ impl WCx {
             queue,
             storage: Storage::new(),
             resources: ResourceManager::new(),
+            point_cache: Default::default(),
             errors: Vec::new(),
         }
     }
