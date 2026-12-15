@@ -4,13 +4,12 @@
 //! `x y z nx ny nz r g b a`
 
 use std::{
-    error::Error,
-    fs::File,
-    io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
+    error::Error, fs::File, io::{BufRead, BufReader, Read}, path::{Path, PathBuf}, time::Instant,
 };
 
 use eframe::egui;
+use human_repr::HumanCount;
+use log::info;
 use wiew::{
     Pass, WCx,
     egui_view::EguiView3d,
@@ -22,6 +21,9 @@ use wiew::{
 };
 
 fn main() -> eframe::Result<()> {
+    env_logger::builder()
+        .filter_level(log::LevelFilter::Info)
+        .init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 720.0]),
         ..Default::default()
@@ -76,9 +78,9 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.heading("wiew point cloud");
                 ui.separator();
-                ui.label(format!("{} pts", self.scene.point_count));
+                ui.label(format!("{} pts", self.scene.point_count.human_count_bare()));
                 ui.separator();
-                ui.label(format!("{} PLY pts", self.scene.ply_count));
+                ui.label(format!("{} PLY pts", self.scene.ply_count.human_count_bare()));
                 ui.separator();
                 ui.label("MSAA:");
                 egui::ComboBox::from_id_salt("msaa")
@@ -299,7 +301,7 @@ fn lod_ui(ui: &mut egui::Ui, lod: &mut PcLod) {
             ui.label("Drawn");
             ui.label(format!(
                 "{} / {} pts ({percent:.1}%)",
-                drawn, stats.total_points
+                drawn.human_count_bare(), stats.total_points.human_count_bare()
             ));
             ui.end_row();
         });
@@ -473,6 +475,8 @@ fn load_points_file(path: &Path) -> Result<LoadedPointCloud, Box<dyn Error>> {
 
 fn ply_file_paths() -> Vec<PathBuf> {
     ["tot.ply", "tot_fiori.ply", "punti_fibbia.ply"]
+    //["tot.ply"]
+    //["tot.ply", "tot_fiori.ply", "punti_fibbia.ply"]
         .into_iter()
         .map(|file| {
             let cwd_path = PathBuf::from(file);
@@ -500,6 +504,7 @@ fn load_ply_points() -> Result<LoadedPointCloudLod, Box<dyn Error>> {
             continue;
         }
 
+        info!("Loading PLY file: {}", path.display());
         load_one_ply_points(
             &path,
             &mut positions,
@@ -536,7 +541,8 @@ fn load_ply_points() -> Result<LoadedPointCloudLod, Box<dyn Error>> {
         position[1] = (position[1] - center[1]) * scale;
         position[2] = (position[2] - center[2]) * scale;
     }
-
+    info!("Constructing Point Cloud LOD with {} points", positions.len().human_count_bare());
+    let start = Instant::now();
     let point_count = positions.len();
     let lod = PcLod::from_streams(
         positions,
@@ -544,6 +550,7 @@ fn load_ply_points() -> Result<LoadedPointCloudLod, Box<dyn Error>> {
         colors,
         Default::default(),
     )?;
+    info!("Point Cloud LOD constructed successfully in {:?}", start.elapsed());
     Ok(LoadedPointCloudLod { lod, point_count })
 }
 
