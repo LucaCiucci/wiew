@@ -40,6 +40,38 @@ impl EguiView3d {
         }
     }
 
+    /// Edit this view's shared PcLod budget and show its cached stream bytes.
+    pub fn point_cloud_budget_ui(&mut self, ui: &mut egui::Ui) {
+        const MIB: u64 = 1 << 20;
+        let cx = &mut self.view.cx;
+        let stats = cx.point_cache_stats();
+        let mut mib = stats.budget_bytes / MIB;
+        ui.horizontal(|ui| {
+            ui.label("GPU budget");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut mib)
+                        .range(1..=65536)
+                        .speed(16)
+                        .suffix(" MiB"),
+                )
+                .changed()
+            {
+                cx.set_point_cloud_budget(mib * MIB);
+            }
+        })
+        .response
+        .on_hover_text("Shared by point clouds in this view. Leave room for other GPU resources.");
+        ui.label(format!(
+            "Cached {:.1} MiB · {} evictions",
+            stats.resident_bytes as f64 / MIB as f64,
+            stats.evictions
+        ));
+        if stats.limited_clouds > 0 {
+            ui.label(format!("Reduced detail on {} clouds", stats.limited_clouds));
+        }
+    }
+
     /// Set the egui texture name used by this view.
     ///
     /// Use distinct names when multiple views live in the same egui context.

@@ -8,10 +8,11 @@ use crate::{mesh::{Color, Normal, Position}, provided::PcLodBuildError};
 /// the position is used to build the LOD tree while the other attributes are
 /// simply carried along and averaged when building the LOD tree.
 #[derive(Debug, Clone, Copy)]
-pub struct PcLodPoint {
+pub struct PcLodPoint<C = Color> {
     pub position: Position,
     pub normal: Normal,
-    pub color: Color,
+    /// Use () with PcLod::from_uniform_points to omit per-point colors.
+    pub color: C,
 }
 
 impl PcLodPoint {

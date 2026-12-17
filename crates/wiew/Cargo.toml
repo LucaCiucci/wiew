@@ -25,6 +25,9 @@ required-features = ["egui"]
 
 [dev-dependencies]
 eframe = { version = "0.34", features = ["wgpu"] }
+env_logger = "0.11.13"
+human-repr = "1.1.0"
 image = { version = "0.25.8", default-features = false, features = ["png"] }
+log = "0.4.35"
 ply-rs = "0.1.3"
 pollster = "0.4.0"

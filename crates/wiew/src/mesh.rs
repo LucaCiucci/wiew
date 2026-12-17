@@ -190,8 +190,17 @@ impl Mesh {
         cx: &mut WCx,
         id: MeshStreamId,
     ) -> Option<H<GpuBuffer>> {
+        self.bind_stream_prefix::<T>(cx, id, u32::MAX)
+    }
+
+    pub(crate) fn bind_stream_prefix<T: BufElement>(
+        &self,
+        cx: &mut WCx,
+        id: MeshStreamId,
+        limit: u32,
+    ) -> Option<H<GpuBuffer>> {
         match self.stream::<T>(id) {
-            Some(stream) => Some(stream.get(cx)),
+            Some(stream) => Some(stream.get_prefix(cx, limit)),
             None => {
                 cx.push_error(anyhow::anyhow!(
                     "mesh stream '{}' is missing or has the wrong element type",

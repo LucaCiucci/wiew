@@ -6,6 +6,8 @@ pub mod id;
 pub mod instance;
 pub mod mesh;
 mod pass;
+mod point_cache;
+pub use point_cache::PointCacheStats;
 pub mod provided;
 pub mod readback;
 pub mod render_target;

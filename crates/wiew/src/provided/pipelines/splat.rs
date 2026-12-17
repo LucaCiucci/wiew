@@ -60,13 +60,26 @@ impl SplatPipeline {
         mesh: &Mesh,
         material: &LitMaterial,
     ) {
+        self.draw_mesh_with_limit(cx, pass, mesh, material, u32::MAX);
+    }
+
+    /// Draw at most the first `max_points` instances from the same bound streams.
+    pub(crate) fn draw_mesh_with_limit(
+        &self,
+        cx: &mut WCx,
+        pass: &mut Pass,
+        mesh: &Mesh,
+        material: &LitMaterial,
+        max_points: u32,
+    ) {
         let camera = pass
             .camera
             .as_ref()
             .expect("splat mesh draw requires a camera")
             .clone();
         let target = pass.target();
-        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "splat pipeline") else {
+        let Some(buffers) = bind_position_normal_mesh(cx, mesh, "splat pipeline", max_points)
+        else {
             return;
         };
         let material = material.bind(cx);
@@ -78,7 +91,7 @@ impl SplatPipeline {
         pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(0, buffers.positions.slice(..));
         pass.set_vertex_buffer(1, buffers.normals.slice(..));
-        pass.draw(0..6, 0..buffers.vertex_count);
+        pass.draw(0..6, 0..buffers.vertex_count.min(max_points));
     }
 }
 
@@ -150,13 +163,26 @@ impl ColoredSplatPipeline {
         mesh: &Mesh,
         material: &LitMaterial,
     ) {
+        self.draw_mesh_with_limit(cx, pass, mesh, material, u32::MAX);
+    }
+
+    /// Draw at most the first `max_points` instances from the same bound streams.
+    pub(crate) fn draw_mesh_with_limit(
+        &self,
+        cx: &mut WCx,
+        pass: &mut Pass,
+        mesh: &Mesh,
+        material: &LitMaterial,
+        max_points: u32,
+    ) {
         let camera = pass
             .camera
             .as_ref()
             .expect("colored splat mesh draw requires a camera")
             .clone();
         let target = pass.target();
-        let Some(buffers) = bind_position_normal_color_mesh(cx, mesh, "colored splat pipeline")
+        let Some(buffers) =
+            bind_position_normal_color_mesh(cx, mesh, "colored splat pipeline", max_points)
         else {
             return;
         };
@@ -170,7 +196,7 @@ impl ColoredSplatPipeline {
         pass.set_vertex_buffer(0, buffers.positions.slice(..));
         pass.set_vertex_buffer(1, buffers.normals.slice(..));
         pass.set_vertex_buffer(2, buffers.colors.slice(..));
-        pass.draw(0..6, 0..buffers.vertex_count);
+        pass.draw(0..6, 0..buffers.vertex_count.min(max_points));
     }
 }
 
