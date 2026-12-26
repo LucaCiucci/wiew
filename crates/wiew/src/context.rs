@@ -80,8 +80,6 @@ impl WCx {
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 trace: wgpu::Trace::Off,
-                #[cfg(feature = "wgpu31")]
-                default_queue: Default::default(),
             })
             .await
             .map_err(CreateContextError::RequestDevice)?;

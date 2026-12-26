@@ -4,8 +4,6 @@ members = [
     "crates/wiew",
     "crates/wiew-web",
 ]
-# The GPUI integration pins its own wgpu and resolves it with the host workspace.
-exclude = ["crates/wiew-wgpu31"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,5 +11,4 @@ edition = "2024"
 
 [workspace.dependencies]
 rotation3 = { git = "https://github.com/LucaCiucci/rotation3", version = "0.1.0" }
-wgpu = "29"
-
+wgpu = "30.0"

@@ -187,8 +187,6 @@ impl RenderTargetTextures {
 
         // Single-sample resolve texture (also used as direct RT when no MSAA)
         let color_texture = device.create_texture(&wgpu::TextureDescriptor {
-            #[cfg(feature = "wgpu31")]
-            texture_binding_view_dimension: None,
             size: config.size,
             mip_level_count: 1,
             sample_count: 1,
@@ -205,8 +203,6 @@ impl RenderTargetTextures {
         // Multisampled color texture (only when MSAA is active)
         let (msaa_texture, msaa_view) = if sample_count > 1 {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
-                #[cfg(feature = "wgpu31")]
-                texture_binding_view_dimension: None,
                 size: config.size,
                 mip_level_count: 1,
                 sample_count,
@@ -224,8 +220,6 @@ impl RenderTargetTextures {
 
         // Depth texture — must match sample_count so the render pass is valid
         let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
-            #[cfg(feature = "wgpu31")]
-            texture_binding_view_dimension: None,
             label: Some("wiew depth texture"),
             size: config.size,
             mip_level_count: 1,

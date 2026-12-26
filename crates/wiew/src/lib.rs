@@ -18,19 +18,11 @@ pub use buf::*;
 pub use context::*;
 pub use pass::*;
 
-// wgpu 31 supports sparse vertex slots. Wiew only uses dense layouts.
-#[cfg(feature = "wgpu31")]
+// Wiew uses dense vertex slots in wgpu's sparse layout array.
 fn vertex_layouts<const N: usize>(
     layouts: [wgpu::VertexBufferLayout<'static>; N],
 ) -> [Option<wgpu::VertexBufferLayout<'static>>; N] {
     layouts.map(Some)
-}
-
-#[cfg(not(feature = "wgpu31"))]
-fn vertex_layouts<const N: usize>(
-    layouts: [wgpu::VertexBufferLayout<'static>; N],
-) -> [wgpu::VertexBufferLayout<'static>; N] {
-    layouts
 }
 
 #[cfg(feature = "egui")]
