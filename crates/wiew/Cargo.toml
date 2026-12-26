@@ -7,6 +7,9 @@ edition = "2024"
 default = ["egui"]
 egui = ["dep:egui", "dep:egui-wgpu"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("wgpu31"))'] }
+
 [dependencies]
 anyhow = "1.0.103"
 bytemuck = { version = "1.24.0", features = ["derive"] }

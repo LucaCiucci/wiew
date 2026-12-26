@@ -146,7 +146,11 @@ fn build_flat_pipeline(
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[position_layout(), color_layout(), Instance::desc()],
+                buffers: &crate::vertex_layouts([
+                    position_layout(),
+                    color_layout(),
+                    Instance::desc(),
+                ]),
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {

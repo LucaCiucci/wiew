@@ -5,6 +5,8 @@ use crate::{context::WCx, render_target::RenderTargetTextures};
 #[derive(Debug)]
 pub enum ReadTextureError {
     Map(wgpu::BufferAsyncError),
+    #[cfg(feature = "wgpu31")]
+    MapRange(wgpu::MapRangeError),
     Poll(wgpu::PollError),
     CallbackDropped,
 }
@@ -13,6 +15,8 @@ impl std::fmt::Display for ReadTextureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Map(err) => write!(f, "failed to map readback buffer: {err}"),
+            #[cfg(feature = "wgpu31")]
+            Self::MapRange(err) => write!(f, "failed to access mapped readback buffer: {err}"),
             Self::Poll(err) => write!(f, "failed to poll device for readback: {err}"),
             Self::CallbackDropped => write!(f, "readback map callback was dropped"),
         }
@@ -89,6 +93,8 @@ pub fn read_render_target_rgba(
         .map_err(ReadTextureError::Map)?;
 
     let mapped = buffer_slice.get_mapped_range();
+    #[cfg(feature = "wgpu31")]
+    let mapped = mapped.map_err(ReadTextureError::MapRange)?;
     let mut bytes = Vec::with_capacity((unpadded_bytes_per_row * size.height) as usize);
     for row in mapped
         .chunks(padded_bytes_per_row as usize)

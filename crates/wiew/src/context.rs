@@ -67,6 +67,7 @@ impl WCx {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
                 compatible_surface: None,
+                ..Default::default()
             })
             .await
             .map_err(CreateContextError::RequestAdapter)?;
@@ -79,6 +80,8 @@ impl WCx {
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 trace: wgpu::Trace::Off,
+                #[cfg(feature = "wgpu31")]
+                default_queue: Default::default(),
             })
             .await
             .map_err(CreateContextError::RequestDevice)?;

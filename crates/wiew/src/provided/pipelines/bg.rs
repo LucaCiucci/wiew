@@ -69,7 +69,7 @@ fn build_bg_pipeline(cx: &mut WCx, target: TargetKey) -> wgpu::RenderPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[position_layout(), color_layout()],
+                buffers: &crate::vertex_layouts([position_layout(), color_layout()]),
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {

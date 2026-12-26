@@ -390,7 +390,11 @@ fn build_lit_pipeline(
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
-                buffers: &[position_layout(), normal_layout(), Instance::desc()],
+                buffers: &crate::vertex_layouts([
+                    position_layout(),
+                    normal_layout(),
+                    Instance::desc(),
+                ]),
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {

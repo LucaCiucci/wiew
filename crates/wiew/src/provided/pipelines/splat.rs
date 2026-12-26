@@ -249,13 +249,13 @@ fn instance_color_layout() -> wgpu::VertexBufferLayout<'static> {
     layout
 }
 
-fn build_splat_pipeline_with_layout(
+fn build_splat_pipeline_with_layout<const N: usize>(
     cx: &mut WCx,
     target: TargetKey,
     depth_write_enabled: bool,
     label: &'static str,
     vertex_entry: &'static str,
-    vertex_buffers: &[wgpu::VertexBufferLayout<'static>],
+    vertex_buffers: &[wgpu::VertexBufferLayout<'static>; N],
 ) -> wgpu::RenderPipeline {
     let camera_layout = cx.use_bind_group_layout(&CameraLayout);
     let material_layout = cx.use_bind_group_layout(&LitMaterialLayout);
@@ -279,7 +279,7 @@ fn build_splat_pipeline_with_layout(
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some(vertex_entry),
-                buffers: vertex_buffers,
+                buffers: &crate::vertex_layouts(vertex_buffers.clone()),
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
